@@ -1,0 +1,132 @@
+# cloud-charly — charly and every tool it needs in cloud environments.
+#
+# The first target is Claude Code on the web (Anthropic-hosted cloud
+# environments): Ubuntu 24.04 x86_64, a root setup script, Network = Full. This
+# repo owns the local reproduction of that environment, the Ubuntu 24.04.5 LTS
+# VM below, and the disposable bed that proves charly installs there from the
+# charly package repo. The generic `cloud` candy and the emitted setup script
+# land once the charly-cloud package and charly's shell emitter exist.
+repo: github.com/opencharly/cloud-charly
+
+# ubuntu-noble-vm — the local reproduction of the Claude Code cloud environment's
+# OS: a DATED noble release image (24.04.5 LTS), sized to the cloud session's
+# documented ceilings (4 vCPU, 16 GB RAM, 30 GB disk).
+ubuntu-noble-vm:
+    vm:
+        source:
+            kind: cloud_image
+            url: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+            base_user: ubuntu
+            # REQUIRED, not decorative: nothing is inferred from base_user.
+            distro: ubuntu
+        backend: libvirt
+        disk_size: 30G
+        ram: 16G
+        cpu: 4
+        machine: q35
+        # Ubuntu cloud images boot under UEFI, not BIOS (/charly-vm:vm).
+        firmware: uefi-insecure
+        ssh:
+            port_auto: true
+            key_source: generate
+        cloud_init:
+            timezone: UTC
+            package:
+                - sudo
+
+check-claude-web:
+    vm:
+        from: ubuntu-noble-vm
+        disposable: true
+        lifecycle: dev
+        description: >-
+            Proves charly installs and runs on the Claude Code cloud environment's OS. Boots
+            the disposable Ubuntu 24.04.5 LTS VM (ubuntu-noble-vm), asserts charly is ABSENT,
+            then, as root as a cloud setup script runs, adds the published charly-ubuntu apt
+            repo and installs the packaged charly. It asserts the installed binary reports the
+            version the package manager recorded, that the welded command plugins dispatch
+            project-less, and that the Full network the target uses serves an HTTPS fetch and
+            a registry pull through the packaged skopeo.
+        add_candy:
+            # The bed deploys onto a VM, so the "vm" deploy substrate must be in its
+            # own candy closure (the same pin charly-ubuntu's bed uses).
+            - '@github.com/opencharly/plugin-deploy-vm/candy/plugin-deploy-vm:v2026.314.0712'
+        install_opts:
+            allow_repo_changes: true
+            allow_root_tasks: true
+        plan:
+            - check: the guest is Ubuntu 24.04.5 LTS (noble), the cloud environment's OS
+              id: guest-is-noble-24045
+              command: |
+                  grep -E '^VERSION=' /etc/os-release &&
+                  grep -q 'VERSION="24.04.5 LTS (Noble Numbat)"' /etc/os-release
+              exit_status: 0
+              context:
+                  - runtime
+              timeout: 2m
+            - check: charly is absent before the install, so presence below can only come from it
+              id: charly-absent-before
+              command: |
+                  if command -v charly >/dev/null 2>&1; then echo PRESENT; exit 1; fi;
+                  dpkg-query -W charly >/dev/null 2>&1 && { echo DPKG-PRESENT; exit 1; };
+                  echo CHARLY-ABSENT
+              stdout:
+                  - contains: CHARLY-ABSENT
+              exit_status: 0
+              context:
+                  - runtime
+            - check: as root, the published charly-ubuntu repo is added and charly installed
+              id: root-install-from-repo
+              timeout: 15m
+              command: |
+                  sudo sh -eu -c '
+                    apt-get update
+                    apt-get install -y curl gnupg ca-certificates
+                    mkdir -p /etc/apt/keyrings
+                    curl -fsSL https://opencharly.github.io/charly-ubuntu/charly.gpg | gpg --dearmor --yes -o /etc/apt/keyrings/charly.gpg
+                    echo "deb [signed-by=/etc/apt/keyrings/charly.gpg] https://opencharly.github.io/charly-ubuntu/ stable main" > /etc/apt/sources.list.d/charly.list
+                    apt-get update
+                    apt-get install -y charly
+                  ' && dpkg-query -W charly
+              exit_status: 0
+              context:
+                  - runtime
+            - check: the installed charly reports the version the package manager recorded
+              id: charly-version-matches-package
+              command: |
+                  installed="$(charly version)" &&
+                  packaged="$(dpkg-query -W -f='$''{Version}' charly)" &&
+                  echo "installed=[$installed] packaged=[$packaged]" &&
+                  test -n "$installed" && test "$installed" = "$packaged" &&
+                  echo VERSION-OK
+              stdout:
+                  - contains: VERSION-OK
+              exit_status: 0
+              context:
+                  - runtime
+            - check: the welded command plugins dispatch project-less (charly doctor summarizes)
+              id: charly-doctor-project-less
+              command: cd /tmp && charly doctor 2>&1 | grep -q 'Summary:' && echo DOCTOR-OK
+              stdout:
+                  - contains: DOCTOR-OK
+              exit_status: 0
+              context:
+                  - runtime
+            - check: the Full network serves an HTTPS data fetch
+              id: full-network-https-fetch
+              command: curl -fsSL -o /dev/null -w '%{http_code}' https://cloud-images.ubuntu.com/releases/noble/release-20261017/SHA256SUMS
+              stdout:
+                  - contains: "200"
+              exit_status: 0
+              context:
+                  - runtime
+              timeout: 2m
+            - check: the Full network serves a registry pull through the packaged skopeo
+              id: full-network-registry-pull
+              command: skopeo inspect docker://docker.io/library/alpine:latest
+              stdout:
+                  - contains: '"Name": "docker.io/library/alpine"'
+              exit_status: 0
+              context:
+                  - runtime
+              timeout: 5m
