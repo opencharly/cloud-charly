@@ -15,7 +15,7 @@ Canonical files:
   root from the charly package repo.
 - `target/<name>/` — one directory per cloud target. `target/claude-web/README.md`
   holds the operator settings for Claude Code on the web.
-- `.github/workflows/tag-on-merge.yml` — CalVer tag + `CHANGELOG/` on merge.
+- `.github/workflows/tag-on-merge.yml` — the CalVer tag at every merge commit.
 - `README.md` — user overview only; never agent guidance.
 
 **Not here yet, on purpose.** These come with their producers:
